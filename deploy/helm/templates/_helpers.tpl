@@ -1,4 +1,4 @@
-{{- define "oci-modified.secretName" -}}
+{{- define "neith.secretName" -}}
 {{- if .Values.secret.existingSecret -}}
 {{- .Values.secret.existingSecret -}}
 {{- else -}}

@@ -1,33 +1,32 @@
-# skeleton-oci
+# Neith
 
-A starter skeleton repository for taking prebuilt, open-source container images and hardening them for rootless builds, arbitrary non-root UIDs, and Kubernetes Pod Security Standards (`restricted`), packaged with an accompanying **Helm chart**.
+A hardened, rootless **OpenResty OIDC App Gateway** container image (`ghcr.io/joeckr/neith`) built on Docker Hardened Images (`dhi.io/openresty:1-debian13`) with `lua-resty-openidc`, paired with a reference Helm chart (`deploy/helm/`) compliant with rootless container standards and Kubernetes Pod Security Standards (`restricted`).
 
 ---
 
 ## Features
 
-- **Rootless & Hardened Image (`Dockerfile`)**:
-  - Builds cleanly in unprivileged, rootless builders (Podman, Buildah, Kaniko/Tekton) without host root or privileged daemon sockets.
-  - Runs as non-root (`USER 1031`) with GID 0 group permissions (`chgrp -R 0` / `chmod -R g+rwX`) for arbitrary UID compatibility, listening on unprivileged port `8080`.
-  - Ships with an NGINX reference implementation (`nginx.conf`, `default.conf`, `entrypoint.sh`) ready to adapt to any upstream image.
-- **Hardened Helm Chart (`deploy/helm/`)**:
-  - Ready-to-use Kubernetes chart enforcing PSS `restricted` defaults (`runAsNonRoot: true`, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `capabilities.drop: ["ALL"]`, `RuntimeDefault` seccomp, `automountServiceAccountToken: false`).
-  - Supports standard Kubernetes `Ingress` (`networking.k8s.io/v1`), CSI `PersistentVolumeClaim`, `ConfigMap` mounts, and chart-managed or external `Secret` wiring (`existingSecret`).
-- **Local Compose & Baseline Comparison (`compose.yml`, `compose.upstream.yml`)**:
-  - Compare unmodified upstream image behavior against the hardened local build before validating manifests with `podman play kube` and live Kubernetes clusters.
+- **Dual OIDC Authentication Modes**:
+  - **Web App Flow**: Browser requests authenticate via OIDC Authorization Code flow (`resty.openidc.authenticate`) backed by an Nginx shared-memory session store (`lua_shared_dict sessions 10m`).
+  - **API Bearer Token Validation**: Requests carrying `Authorization: Bearer <token>` or `Accept: application/json` validate tokens locally via JWKS (`resty.openidc.bearer_jwt_verify`, default) or via OAuth 2.0 token introspection (`OIDC_BEARER_VALIDATION_METHOD=introspect`), exporting validated tokens to `$backend_auth_token`.
+  - **CORS Preflight, RP-Initiated Logout & Health Probes**: `OPTIONS` requests pass through with `200 OK`, `/logout` / `/logged_out/` endpoints are built in (`src/logout.conf`), and an unauthenticated `/healthz` endpoint listens on port `8000` (`src/healthz.conf`).
+- **Shell-less Multi-Stage Docker Hardened Image (DHI)**:
+  - Installs `lua-resty-openidc` (`lua-resty-http`, `lua-resty-session`, `lua-resty-jwt`) in `dhi.io/openresty:1-debian13-dev` and copies only the LuaJIT runtime libraries into the shell-less `dhi.io/openresty:1-debian13` runtime image.
+  - Executes directly via `/opt/openresty/bin/openresty` as `USER 65532`, listens on ports `8080` (gateway) and `8000` (`/healthz`), uses native OpenResty `resolver local=on` DNS resolution (no shell entrypoint or `envsubst`), and includes modular `/etc/nginx/oidc/*.conf` routing.
+- **Reference Helm Chart (`deploy/helm/`)**:
+  - Deploys `neith` with Kubernetes PSS `restricted` defaults (`runAsNonRoot: true`, `fsGroup: 65532`, `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]`, `seccompProfile: RuntimeDefault`, `automountServiceAccountToken: false`), `/healthz` probes on port `8000`, and flexible `existingSecret` / chart-managed secret wiring.
 - **Structured Documentation (`docs/`)**:
-  - Dedicated documentation directory covering Helm/OCI consumption, hardened security standards, and multi-tier testing outside the root README.
+  - Dedicated guides for Helm chart consumption, hardened security architecture, and 3-tier validation.
 - **Environment & Tooling (`mise` & `hk`)**:
-  - `mise.toml`: Tool version management (`helm`, `trivy`, `hadolint`, `betterleaks`, `addlicense`, `actionlint`, `shellcheck`, `zizmor`, `hk`, `pkl`, `tombi`, `yamllint`) and task aliases.
-  - `hk.pkl`: Git hooks and checks enforcing Conventional Commits, branch protection, secret scanning (`betterleaks`), Dockerfile linting (`hadolint`), Helm linting, IaC misconfiguration scanning (`trivy config`), workflow linting (`actionlint`), security audits (`zizmor`), YAML/TOML linting, shell checking (`shellcheck`), and license checks.
+  - `mise.toml`: Pinned tool versions (`helm`, `trivy`, `hadolint`, `shellcheck`, `betterleaks`, `addlicense`, `actionlint`, `zizmor`, `hk`, `pkl`, `tombi`, `yamllint`) and task aliases.
+  - `hk.pkl`: Git hooks and checks enforcing Conventional Commits, branch protection, secret scanning, Dockerfile/shell/Helm linting, Trivy IaC config scanning, and workflow security audits.
 - **GitHub Actions CI (`.github/workflows/`)**:
-  - Reusable workflows powered by [`joeckr/ci-templates`](https://github.com/joeckr/ci-templates) (`v1.25.3`):
-    - `lint.yml`: Lints GitHub Actions workflows (`actionlint`), Conventional Commits (`commitlint`), Dockerfiles (`hadolint`), and shell scripts (`shellcheck`).
-    - `security.yml`: Scans commits and PRs for secret leaks (`betterleaks`), generates SBOMs (`sbom`), scans filesystem vulnerabilities (`trivy-fs`), scans `deploy/` IaC misconfigurations (`trivy-config`), and audits workflows (`zizmor`).
-    - `trivy-image.yml`: Scheduled weekly CVE scans against the published GHCR container image.
-    - `release.yml`: Automated Semantic Versioning, `deploy/helm/Chart.yaml` version syncing, multi-arch OCI image builds with attestations, and publishing both the image and Helm chart to GHCR.
-    - `test_release.yml`: PR dry-run preview for Semantic Versioning, OCI image builds, and Helm chart packaging.
-    - `cleanup-ghcr.yml` & `dependabot-auto-merge.yml`: Scheduled GHCR package retention cleanup and automated Dependabot merges.
+  - Reusable workflows powered by [`joeckr/ci-templates`](https://github.com/joeckr/ci-templates) (`v1.26.0`, with `dhi-login: true` for `dhi.io` builds):
+    - `lint.yml`: `actionlint`, `commitlint`, `hadolint`, and `shellcheck`.
+    - `security.yml`: `betterleaks`, `sbom`, `trivy-fs`, `trivy-config` (`deploy/`), and `zizmor`.
+    - `trivy-image.yml`: Scheduled weekly CVE scan of `ghcr.io/joeckr/neith:latest`.
+    - `release.yml` & `test_release.yml`: Automated Semantic Versioning (including Dependabot bumps), `deploy/helm/Chart.yaml` version syncing, multi-arch OCI image builds/attestations (requiring `DHI_USERNAME` and `DHI_TOKEN` repository secrets for `dhi.io`), Helm chart dry-run validation, and PR dry-run checks.
+    - `cleanup-ghcr.yml`: Scheduled weekly GHCR untagged package cleanup.
 
 ---
 
@@ -35,9 +34,9 @@ A starter skeleton repository for taking prebuilt, open-source container images 
 
 Extended guides live under [`docs/`](docs/README.md):
 
-- [OCI Image & Helm Chart Usage](docs/chart.md) — Direct Helm installs, `Chart.yaml` subchart consumption in `lab-*` repos, `existingSecret` wiring, and key values.
-- [Security & Hardened Architecture](docs/security.md) — Rootless Dockerfile architecture, arbitrary UID / GID 0, Kubernetes PSS `restricted` compliance matrix, and hardened Podman setup.
-- [Testing & Validation](docs/testing.md) — 4-tier validation workflow (`compose.upstream.yml`, `compose.yml`, `podman play kube`, live K8s `helm install`) and Trivy scans.
+- [Reference Helm Chart & Configuration](docs/chart.md) — Consuming the image and Helm chart from `lab-*` repos, OIDC & Bearer token environment variables, `existingSecret` wiring, and chart values.
+- [Security & Hardened Architecture](docs/security.md) — Multi-stage shell-less DHI Dockerfile design, `USER 65532`, PSS `restricted` compliance matrix, and hardened Podman setup.
+- [Testing & Validation](docs/testing.md) — 3-tier validation across Compose (`compose.yml`/`compose.upstream.yml`), `podman play kube`, live Kubernetes `helm install`, and Trivy scanning.
 
 ---
 
@@ -47,33 +46,35 @@ Extended guides live under [`docs/`](docs/README.md):
 .
 ├── .github/
 │   ├── dependabot.yml
+│   ├── FUNDING.yml
 │   └── workflows/
-│       ├── cleanup-ghcr.yml         # Scheduled GHCR untagged image cleanup
-│       ├── dependabot-auto-merge.yml
-│       ├── lint.yml                 # Lints workflows, commits, Dockerfile, and shell scripts
-│       ├── release.yml              # Semantic release, OCI build, and Helm chart push to GHCR
-│       ├── security.yml             # Secret, SBOM, Trivy FS/config, and zizmor audits
-│       ├── test_release.yml         # PR dry-run test for releases, image build, and chart packaging
-│       └── trivy-image.yml          # Scheduled CVE scan of published GHCR image
+│       ├── cleanup-ghcr.yml         # Weekly GHCR untagged image cleanup
+│       ├── lint.yml                 # actionlint, commitlint, hadolint, shellcheck
+│       ├── release.yml              # Semantic release, multi-arch OCI build, and Helm dry-run
+│       ├── security.yml             # betterleaks, sbom, trivy-fs, trivy-config, zizmor
+│       ├── test_release.yml         # PR dry-run for release, Helm packaging, and OCI build
+│       └── trivy-image.yml          # Weekly CVE scan of published image
 ├── deploy/
 │   └── helm/
-│       ├── Chart.yaml               # Helm chart definition
+│       ├── Chart.yaml               # Helm chart definition (neith)
 │       ├── values.yaml              # Default configuration values (PSS restricted)
 │       ├── .helmignore              # Ignore rules for chart packaging
-│       ├── config/                  # ConfigMap source files (template.txt)
-│       └── templates/               # Kubernetes manifests (Deployment, Service, Ingress, PVC, ConfigMap, Secret)
+│       └── templates/               # Kubernetes manifests (Deployment, Service, Secret)
 ├── docs/
 │   ├── README.md                    # Documentation index
-│   ├── chart.md                     # OCI image & Helm chart usage guide
-│   ├── security.md                  # Hardened container & Podman security guide
-│   └── testing.md                   # Validation tiers and Trivy scanning
-├── Dockerfile                       # Rootless, non-root NGINX reference image
-├── entrypoint.sh                    # Non-root container entrypoint script
-├── nginx.conf                       # Hardened NGINX main configuration
-├── default.conf                     # Unprivileged port 8080 server block
-├── template.txt                     # Local sample file mounted in compose.yml
-├── compose.yml                      # Local validation of modified image
-├── compose.upstream.yml             # Baseline comparison against upstream image
+│   ├── chart.md                     # Chart usage, OIDC env vars, and secret wiring
+│   ├── security.md                  # Rootless architecture, PSS compliance, and Podman setup
+│   └── testing.md                   # 3-tier validation and Trivy scanning guide
+├── src/
+│   ├── client.conf                  # Default static location block (/) serving /usr/share/nginx/html
+│   ├── healthz.conf                 # Port 8000 /healthz liveness/readiness server block
+│   ├── index.html                   # Default landing page (/usr/share/nginx/html/index.html)
+│   ├── logout.conf                  # OIDC /logout and /logged_out/ location blocks
+│   ├── nginx.conf                   # Core OpenResty config (/opt/openresty) with /tmp/* temp paths
+│   └── oidc.conf                    # Port 8080 server block with native resolver & Lua OIDC/Bearer auth
+├── Dockerfile                       # Multi-stage dhi.io/openresty:1-debian13 shell-less OIDC gateway
+├── compose.yml                      # Local Compose stack building and running Neith
+├── compose.upstream.yml             # Baseline Compose stack using upstream dhi.io/openresty:1-debian13
 ├── hk.pkl                           # hk git hooks and checks configuration
 ├── mise.toml                        # Mise tools and tasks
 └── README.md
@@ -88,7 +89,14 @@ Extended guides live under [`docs/`](docs/README.md):
 ```bash
 # Install tools, git hooks, and repository settings
 mise run install
+
+# Authenticate to Docker Hardened Images (required before local builds)
+docker login dhi.io
+# or with Podman:
+podman login dhi.io
 ```
+
+> **CI Secrets**: GitHub Actions workflows (`release.yml` and `test_release.yml`) authenticate to `dhi.io` using the `DHI_USERNAME` and `DHI_TOKEN` repository secrets.
 
 ### Available Tasks
 
@@ -99,11 +107,11 @@ Run tasks with `mise run <task>`:
 | `install` | Install tools, set up git hooks, and apply GitHub repo settings | `hk install --mise` (depends on `repo-settings`) |
 | `repo-settings` | Enable delete-branch-on-merge, security alerts, and branch ruleset via `gh` | `gh repo edit ...` |
 | `hk` (or `check`) | Run all linters and hook checks | `hk check --all` |
-| `build` | Build local test container image for `linux/amd64` | `podman buildx build --platform linux/amd64 -t ghcr.io/joeckr/oci-modified:test . --load` |
+| `build` | Build local test container image for `linux/amd64` | `podman buildx build --platform linux/amd64 -t ghcr.io/joeckr/neith:test . --load` |
 | `compose` | Build and start local container stack with Podman Compose | `podman compose up -d --build` |
 | `down` | Stop local Podman Compose stack | `podman compose down` |
 | `logs` | View Podman Compose logs | `podman compose logs -f` |
-| `play` | Test Helm chart manifests locally with Podman Play Kube | `podman play kube rendered.yaml --publish-all` |
+| `play` | Render chart and test manifests locally with Podman Play Kube | `podman play kube rendered.yaml --publish-all` |
 | `play-d` | Stop and remove Podman Play Kube pods | `podman play kube rendered.yaml --down` |
 | `helm-d` | Build Helm chart dependencies | `helm dependency build deploy/helm/` |
 | `helm-l` | Lint Helm chart | `helm lint deploy/helm/` |
@@ -112,7 +120,7 @@ Run tasks with `mise run <task>`:
 | `helm-u` | Uninstall Helm chart release from cluster | `helm uninstall test` |
 | `trivy-config` | Scan `deploy/` for IaC misconfigurations | `trivy config --severity CRITICAL,HIGH --exit-code 1 deploy` |
 | `trivy-fs` | Scan repository filesystem for security vulnerabilities | `trivy fs .` |
-| `trivy-i` | Build and scan local container image with Trivy | `trivy image ghcr.io/joeckr/oci-modified:test` |
+| `trivy-i` | Build and scan the container image with Trivy | `trivy image ghcr.io/joeckr/neith:test` |
 
 ---
 
@@ -125,10 +133,7 @@ Commits must follow the [Conventional Commits](https://www.conventionalcommits.o
 - `feat!: breaking change` -> Triggers a **major** release.
 - `chore:`, `docs:`, `ci:`, `test:`, `refactor:` -> Maintenance changes (no release bump).
 
-Upon merging to `main`, `release.yml` automatically computes the next version, updates `version` and `appVersion` in `deploy/helm/Chart.yaml`, creates a Git tag and GitHub Release, and validates the multi-architecture OCI image build and Helm chart packaging.
-
-> [!IMPORTANT]
-> **Dry-Run Enabled by Default in Skeleton**: In [`.github/workflows/release.yml`](.github/workflows/release.yml), both the `build` (OCI image) and `helm` jobs default to `dry-run: true` so placeholder skeleton artifacts are not published to GHCR. Once you have created a real project from this template and are ready to build and release, remove `dry-run: true` from `build` (and from `helm` if you want the chart published to GHCR; leave `dry-run: true` on `helm` if the chart is reference-only).
+Upon merging to `main`, the `release.yml` workflow automatically computes the next version, updates `version` and `appVersion` in `deploy/helm/Chart.yaml`, creates a Git tag, publishes a GitHub Release, validates Helm chart packaging (`dry-run: true`), and builds and pushes the signed multi-arch `ghcr.io/joeckr/neith` OCI image.
 
 ## Support
 

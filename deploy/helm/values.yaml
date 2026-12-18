@@ -1,20 +1,35 @@
 app:
-  image: ghcr.io/joeckr/oci-modified
-  name: oci-modified
-  env: "dev"
+  image: ghcr.io/joeckr/neith
+  name: neith
+  env:
+    - name: OIDC_ENABLED
+      value: "false"
   podAnnotations: {}
   podSecurityContext:
     runAsNonRoot: true
     seccompProfile:
       type: RuntimeDefault
-    fsGroup: 1031
+    fsGroup: 65532
   port: 8080
+  healthPort: 8000
   pullPolicy: IfNotPresent
   replicaCount: 1
   resources:
     limits:
-      cpu: 250m
+      cpu: 1
       memory: 256Mi
+  livenessProbe:
+    httpGet:
+      path: /healthz
+      port: 8000
+    initialDelaySeconds: 5
+    periodSeconds: 10
+  readinessProbe:
+    httpGet:
+      path: /healthz
+      port: 8000
+    initialDelaySeconds: 3
+    periodSeconds: 5
   securityContext:
     allowPrivilegeEscalation: false
     readOnlyRootFilesystem: true
@@ -31,28 +46,10 @@ app:
       operator: "Exists"
       effect: "NoSchedule"
 
-pvc:
-  name: template-pvc
-  storageAccessMode: ReadWriteOnce
-  storageSize: 1Gi
-  storageClass: ""
-
-configMap:
-  name: template-config
-  file: template.txt
-
 service:
-  name: template-service
+  name: neith
   port: 8080
   type: NodePort
-
-ingress:
-  enabled: true
-  name: template-ingress
-  host: "test.joeckr.dev"  # Put your own domain here
-  className: "nginx"
-  path: /
-  pathType: "Prefix"
 
 secret:
   # Set create: true with data for chart-managed secrets, or provide existingSecret
