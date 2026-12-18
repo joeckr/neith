@@ -1,0 +1,38 @@
+name: TEST Release
+
+on:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  helm:
+    permissions:
+      contents: read
+      packages: write
+    uses: joeckr/ci-templates/.github/workflows/push-helm-ghcr.yml@b55523e643c35fb492416f3008dc4a56d4d5dd64  # v1.26.0
+    with:
+      charts-dir: 'deploy/helm'
+      dry-run: true
+  release:
+    permissions:
+      contents: write
+    uses: joeckr/ci-templates/.github/workflows/semantic.yml@b55523e643c35fb492416f3008dc4a56d4d5dd64  # v1.26.0
+    with:
+      chart-path: 'deploy/helm'
+      dry-run: true
+      dependabot-semver: true
+  build:
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    uses: joeckr/ci-templates/.github/workflows/build-oci.yml@b55523e643c35fb492416f3008dc4a56d4d5dd64  # v1.26.0
+    with:
+      image: 'oci-modified'
+      version: 'test'
+      dry-run: true

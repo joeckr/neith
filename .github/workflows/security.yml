@@ -1,0 +1,38 @@
+name: Security Audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  betterleaks:
+    permissions:
+      contents: read
+    uses: joeckr/ci-templates/.github/workflows/betterleaks.yml@b55523e643c35fb492416f3008dc4a56d4d5dd64  # v1.26.0
+  sbom:
+    permissions:
+      contents: read
+    uses: joeckr/ci-templates/.github/workflows/sbom.yml@b55523e643c35fb492416f3008dc4a56d4d5dd64  # v1.26.0
+  trivy:
+    permissions:
+      contents: read
+      security-events: write  # required to upload SARIF results to GitHub Advanced Security
+    uses: joeckr/ci-templates/.github/workflows/trivy-fs.yml@b55523e643c35fb492416f3008dc4a56d4d5dd64  # v1.26.0
+  trivy-config:
+    permissions:
+      contents: read
+      security-events: write  # required to upload SARIF results to GitHub Advanced Security
+    uses: joeckr/ci-templates/.github/workflows/trivy-config.yml@b55523e643c35fb492416f3008dc4a56d4d5dd64  # v1.26.0
+    with:
+      scan-ref: 'deploy'
+  zizmor:
+    permissions:
+      contents: read
+      security-events: write  # required to upload SARIF results to GitHub Advanced Security
+    uses: joeckr/ci-templates/.github/workflows/zizmor.yml@b55523e643c35fb492416f3008dc4a56d4d5dd64  # v1.26.0
