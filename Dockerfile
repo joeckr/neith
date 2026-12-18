@@ -1,21 +1,23 @@
-FROM docker.io/library/nginx:1.31.10-alpine
+FROM dhi.io/openresty:1-debian13-dev AS builder
 
-COPY --chmod=755 entrypoint.sh /entrypoint.sh
-COPY nginx.conf /etc/nginx/nginx.conf
-COPY default.conf /etc/nginx/conf.d/default.conf
+RUN luarocks --tree=/usr/share/openresty/luajit \
+             --lua-dir=/usr/share/openresty/luajit \
+             LUA_INCDIR=/usr/share/openresty/luajit/include/luajit-2.1 \
+             install lua-resty-openidc
 
-RUN mkdir -p /tmp/nginx/logs /tmp/nginx/client /tmp/nginx/fastcgi /tmp/nginx/proxy /tmp/nginx/scgi /tmp/nginx/uwsgi && \
-    chgrp -R 0 /tmp/nginx /var/cache/nginx && \
-    chmod -R g+rwX /tmp/nginx /var/cache/nginx
+FROM dhi.io/openresty:1-debian13
 
-WORKDIR /app
+COPY --from=builder /usr/share/openresty/luajit/lib/lua/5.1 /usr/share/openresty/luajit/lib/lua/5.1
+COPY --from=builder /usr/share/openresty/luajit/share/lua/5.1 /usr/share/openresty/luajit/share/lua/5.1
 
-RUN chgrp -R 0 /app && \
-    chmod -R g+rwX /app
+COPY --chmod=0644 ./src/nginx.conf /opt/openresty/nginx/conf/nginx.conf
+COPY --chmod=0644 ./src/oidc.conf /etc/nginx/conf.d/oidc.conf
+COPY --chmod=0644 ./src/healthz.conf /etc/nginx/conf.d/healthz.conf
+COPY --chmod=0644 ./src/client.conf /etc/nginx/oidc/client.conf
+COPY --chmod=0644 ./src/logout.conf /etc/nginx/oidc/logout.conf
+COPY --chmod=0644 ./src/index.html /usr/share/nginx/html/index.html
 
-EXPOSE 8080
-
-ENTRYPOINT [ "/entrypoint.sh" ]
-CMD [ "nginx", "-g", "daemon off;" ]
-
-USER 1031
+EXPOSE 8080 8000
+USER 65532
+ENTRYPOINT ["/opt/openresty/bin/openresty"]
+CMD ["-c", "/opt/openresty/nginx/conf/nginx.conf", "-g", "daemon off;"]

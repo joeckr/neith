@@ -1,55 +1,49 @@
 # Security & Hardened Architecture
 
-Modern hardened Kubernetes environments prioritize workload security and least privilege by enforcing strict runtime constraints. This repository is architected to produce rootless, hardened container images that run out-of-the-box under restricted security standards without requiring root privileges.
+Standard `openresty` images run as `root` by default, ship shells and package managers, do not bundle OpenID Connect (OIDC) Lua modules in minimal variants, and require permission adjustments to run under non-root UIDs in restricted Kubernetes clusters and rootless Podman environments.
 
 ---
 
-## Rootless Build Environment Compliance
+## Shell-less Multi-Stage Docker Hardened Images (DHI) Architecture
 
-Building container images inside secure or unprivileged environments (such as rootless Podman/Buildah on developer workstations, or unprivileged Kubernetes CI runners like Tekton or Kaniko) requires that the build process itself does not rely on host `root` privileges or the legacy root-owned Docker daemon socket (`/var/run/docker.sock`).
+The [`Dockerfile`](../Dockerfile) produces a minimal, shell-less hardened image built on Docker Hardened Images (`dhi.io/openresty:1-debian13`):
 
-This repository's [`Dockerfile`](../Dockerfile) is engineered for complete rootless build support:
-
-- **No Host Root Required**: Builds execute and succeed cleanly under unprivileged user namespaces without needing `sudo` or privileged container builders.
-- **User Namespace Friendly Permissions**: Layer modifications rely on `chgrp -R 0` and group-based permissions (`g+rwX`) on `/tmp/nginx`, `/var/cache/nginx`, and `/app`, which map cleanly into subordinate UID/GID allocations (`/etc/subuid` and `/etc/subgid`) without failing on host-restricted `chown` operations.
-- **Atomic Copy Permissions**: Uses `COPY --chmod=755 entrypoint.sh /entrypoint.sh` directly rather than invoking privileged `chmod` steps in subsequent `RUN` layers.
-- **Unprivileged Local Build**: Run `mise run build` (`podman buildx build --platform linux/amd64 -t ghcr.io/joeckr/oci-modified:test . --load`) or `mise run compose` to build locally without root escalation.
+- **Minimal Shell-less Runtime (Multi-Stage Build)**: Installs `lua-resty-openidc` (and dependencies `lua-resty-http`, `lua-resty-session`, `lua-resty-jwt`) via `luarocks` in `dhi.io/openresty:1-debian13-dev`, then copies only `/usr/share/openresty/luajit/lib/lua/5.1` and `/usr/share/openresty/luajit/share/lua/5.1` into the shell-less `dhi.io/openresty:1-debian13` runtime image without shipping compilers, `luarocks`, `curl`, `bash`, or a package manager.
+- **Non-Root User (`USER 65532`)**: The container executes as the DHI `nonroot` user (`USER 65532`) so it never runs as UID `0` and avoids Nginx's root `chown()` behavior on temp directories.
+- **No Shell Entrypoint / Native DNS Resolution**: OpenResty starts directly via `ENTRYPOINT ["/opt/openresty/bin/openresty"]` with static read-only configs (`0644`) copied into `/opt/openresty/nginx/conf/nginx.conf`, `/etc/nginx/conf.d/`, and `/etc/nginx/oidc/`. `src/oidc.conf` uses OpenResty's native `resolver local=on valid=30s;` instead of shell-based `envsubst` templating.
+- **Unprivileged Ports & Ephemeral Temp Paths**: OpenResty listens on unprivileged ports `8080` (gateway) and `8000` (`/healthz`), writes its PID file to `/tmp/nginx.pid`, stores all `*_temp_path` buffers directly under `/tmp/{client,proxy,fastcgi,uwsgi,scgi}` (so Nginx creates them automatically even when `/tmp` is replaced by a fresh Kubernetes `emptyDir`), and logs to `/dev/stdout` and `/dev/stderr`, allowing all Linux capabilities (`ALL`) to be dropped.
 
 ---
 
-## Hardened Container Standards (Kubernetes PSS `restricted`)
+## Kubernetes PSS `restricted` Standards & Compliance Matrix
 
-Under the Kubernetes **Pod Security Admission (PSA)** `restricted` profile and modern hardened container runtimes:
+The Helm chart in [`deploy/helm/`](../deploy/helm/) enforces hardened pod defaults:
 
-- **Must Run As Non-Root**: The pod specification sets `securityContext.runAsNonRoot: true` with a dedicated non-root UID (`USER 1031` in the `Dockerfile`, or any dynamically assigned non-root UID). Containers cannot execute as UID 0.
-- **Arbitrary Dynamic UIDs (GID 0)**: Workload environments may assign dynamic arbitrary non-root UIDs. Files and directories required at runtime (`/tmp/nginx`, `/var/cache/nginx`, `/app`) are configured with group 0 permissions (`chgrp -R 0` and `chmod -R g+rwX`) so any non-root UID in group 0 can execute and access required assets.
-- **Read-Only Root Filesystem**: The Helm chart enforces `readOnlyRootFilesystem: true` with writable `emptyDir` volumes mounted at `/tmp` (for `/tmp/nginx.pid` and Nginx temp paths `/tmp/nginx/*`) and `/var/cache/nginx`, alongside the PVC at `/tmp/data` and read-only ConfigMap `subPath` mount at `/app/template.txt`.
-- **Drop All Capabilities**: The container specification explicitly drops all Linux capabilities (`capabilities.drop: ["ALL"]`).
-- **Disallow Privilege Escalation**: Pods enforce `securityContext.allowPrivilegeEscalation: false` to prevent child processes from acquiring additional privileges.
-- **RuntimeDefault Seccomp**: Workloads enforce `seccompProfile: { type: RuntimeDefault }` to restrict syscalls to safe defaults.
-- **Credential Protection**: Hardened with `automountServiceAccountToken: false` to avoid leaking Kubernetes API tokens to application containers unless explicitly needed.
-- **Unprivileged Ports**: Containers listen on non-privileged port `8080` (> 1024).
-- **Standard Ingress & Storage**: Uses standard Kubernetes `networking.k8s.io/v1` `Ingress` and standard CSI `PersistentVolumeClaim`s.
+- **Non-Root Execution**: `podSecurityContext.runAsNonRoot: true`, `fsGroup: 65532`, paired with `USER 65532` in the container image.
+- **Drop All Capabilities**: `securityContext.capabilities.drop: ["ALL"]`.
+- **No Privilege Escalation**: `securityContext.allowPrivilegeEscalation: false`.
+- **RuntimeDefault Seccomp**: `podSecurityContext.seccompProfile.type: RuntimeDefault`.
+- **Credential Protection**: `automountServiceAccountToken: false` on the pod spec.
+- **Read-Only Root Filesystem (`KSV-0014`)**: `securityContext.readOnlyRootFilesystem` is set to `true`. All configs are read-only (`0644`) in `/opt/openresty/nginx/conf/` and `/etc/nginx/`, and the Helm chart mounts an `emptyDir` volume at `/tmp`.
 
 ### Compliance Matrix
 
 | Security Dimension | Restricted Standard Requirement | Implementation in This Repo |
 |---|---|---|
-| **Build Execution** | Unprivileged / rootless builder compatible | Builds unprivileged via rootless Podman/Buildah (`mise run build`) |
-| **User ID** | Non-root UID (`runAsNonRoot: true`) / dynamic UID | `USER 1031` in `Dockerfile` + `runAsNonRoot: true` in Helm (`deploy/helm/`) |
-| **Group Permissions** | GID 0 (`root` group) with `g+rwX` | `chgrp -R 0` & `chmod -R g+rwX` on `/tmp/nginx`, `/var/cache/nginx`, `/app` |
-| **Root Filesystem** | Read-only (`readOnlyRootFilesystem: true`) | `readOnlyRootFilesystem: true` with `emptyDir` at `/tmp` and `/var/cache/nginx` |
-| **Capabilities** | Must drop `ALL` capabilities | `capabilities.drop: ["ALL"]` in Helm chart |
+| **Base Image** | Minimal, hardened, shell-less runtime | `dhi.io/openresty:1-debian13` (built from `dhi.io/openresty:1-debian13-dev`) |
+| **Build Execution** | Unprivileged / rootless builder compatible | Multi-stage build runs cleanly via rootless Podman/Buildah (`mise run build` / `mise run compose`) after `docker login dhi.io` / `podman login dhi.io` |
+| **User ID** | Non-root UID (`runAsNonRoot: true`) | `USER 65532` in `Dockerfile` + `runAsNonRoot: true` and `fsGroup: 65532` in `deploy/helm/values.yaml` |
+| **Runtime Attack Surface** | No shell or package manager in final image | Direct `ENTRYPOINT ["/opt/openresty/bin/openresty"]`; no `sh`/`bash`/`apt`/`luarocks` in runtime stage |
+| **Capabilities** | Must drop `ALL` capabilities | `capabilities.drop: ["ALL"]` in `deploy/helm/` |
 | **Privilege Escalation** | Prohibited (`allowPrivilegeEscalation: false`) | Configured in Helm `securityContext` |
 | **Seccomp Profile** | `RuntimeDefault` or `Localhost` | `seccompProfile: { type: RuntimeDefault }` |
 | **Service Account Token** | Disabled unless required | `automountServiceAccountToken: false` in pod spec |
-| **Port Binding** | Unprivileged (> 1024) | Listens on port `8080` |
-| **Ingress Layer** | Standard Kubernetes Ingress | Kubernetes Ingress (`networking.k8s.io/v1`) |
-| **Storage Layer** | Kubernetes CSI StorageClass | Standard PVC template with configurable `pvc.storageClass` and `fsGroup: 1031` |
+| **Port Binding** | Unprivileged (`> 1024`) | Listens on ports `8080` (gateway) and `8000` (`/healthz`) (`EXPOSE 8080 8000`) |
+| **Root Filesystem** | Read-only (`KSV-0014`) | `readOnlyRootFilesystem: true` with an `emptyDir` mount on `/tmp` |
 
 ---
 
-## Local Environment & Podman Setup
+## Local Environment & Hardened Podman Setup
 
 To ensure containerized applications and Helm charts tested locally run cleanly when deployed to hardened Kubernetes environments, this repository is designed to be used alongside the Podman configuration in [joeckr/dotfiles](https://github.com/joeckr/dotfiles).
 

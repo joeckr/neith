@@ -24,10 +24,12 @@ jobs:
       attestations: write
     uses: joeckr/ci-templates/.github/workflows/build-oci.yml@b55523e643c35fb492416f3008dc4a56d4d5dd64  # v1.26.0
     with:
-      image: 'oci-modified'
+      image: 'neith'
       version: ${{ needs.release.outputs.version }}
-      # Remove dry-run once ready to publish this OCI image to GHCR
-      dry-run: true
+      dhi-login: true
+    secrets:
+      dhi-username: ${{ secrets.DHI_USERNAME }}
+      dhi-token: ${{ secrets.DHI_TOKEN }}
 
   helm:
     needs: [release]

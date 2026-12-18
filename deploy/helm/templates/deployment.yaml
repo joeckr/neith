@@ -32,17 +32,6 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       automountServiceAccountToken: false
-      volumes:
-        - name: tmp
-          emptyDir: {}
-        - name: nginx-cache
-          emptyDir: {}
-        - name: {{ .Values.pvc.name }}
-          persistentVolumeClaim:
-            claimName: {{ .Values.pvc.name }}
-        - name: {{ .Values.configMap.name }}
-          configMap:
-            name: {{ .Values.configMap.name }}
       containers:
         - name: {{ .Values.app.name }}
           image: "{{ .Values.app.image }}:{{ .Values.app.tag | default .Chart.AppVersion }}"
@@ -54,25 +43,32 @@ spec:
           ports:
             - containerPort: {{ .Values.app.port }}
               name: {{ .Values.app.name }}
+            - containerPort: {{ .Values.app.healthPort }}
+              name: healthz
+          {{- with .Values.app.env }}
           env:
-            - name: ENV
-              value: {{ .Values.app.env | quote }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           {{- if or .Values.secret.create .Values.secret.existingSecret }}
           envFrom:
             - secretRef:
-                name: {{ include "oci-modified.secretName" . }}
+                name: {{ include "neith.secretName" . }}
           {{- end }}
-          volumeMounts:
-            - name: tmp
-              mountPath: /tmp
-            - name: nginx-cache
-              mountPath: /var/cache/nginx
-            - name: {{ .Values.pvc.name }}
-              mountPath: /tmp/data
-            - name: {{ .Values.configMap.name }}
-              mountPath: /app/{{ .Values.configMap.file }}
-              subPath: {{ .Values.configMap.file }}
+          {{- with .Values.app.livenessProbe }}
+          livenessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.app.readinessProbe }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           {{- with .Values.app.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

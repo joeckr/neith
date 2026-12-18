@@ -1,119 +1,106 @@
-# OCI Image & Helm Chart Usage
+# Reference Helm Chart & Configuration
 
-This repository publishes two versioned OCI artifacts to GitHub Container Registry (GHCR) on every semantic release:
+The reference Helm chart in [`deploy/helm/`](../deploy/helm/) demonstrates deploying the hardened **Neith** OpenResty OIDC gateway (`ghcr.io/joeckr/neith`) to Kubernetes (and renders cleanly to Podman Play Kube) with Pod Security Standards (`restricted`) defaults, HTTP `livenessProbe`/`readinessProbe` checks on `/healthz` (port `8000`), and flexible secret wiring.
 
-- **Container image**: `ghcr.io/joeckr/oci-modified:<version>` (and `:latest`)
-- **Helm chart**: `oci://ghcr.io/joeckr/charts/oci-modified` (packaged from [`deploy/helm/`](../deploy/helm/))
-
-Both artifacts are designed to be deployed directly on Kubernetes or consumed as reusable building blocks in downstream `lab-*` repositories.
+> **Note**: This chart is maintained as a **reference chart only** — CI validates packaging via `dry-run: true` in both `test_release.yml` and `release.yml`, and does not publish the chart to GHCR.
 
 ---
 
-## Direct Helm Installation
+## Consuming from `lab-*` Repositories
 
-Install the published chart directly from GHCR or from a local clone:
+1. **Directly referencing the OCI image** (`ghcr.io/joeckr/neith:<version>`) in a custom workload or `compose.yml`, mounting route or reverse-proxy snippets into `/etc/nginx/oidc/*.conf` (included automatically by `src/oidc.conf` alongside `src/client.conf` and `src/logout.conf`). Downstream locations can forward the validated `$backend_auth_token` variable to upstream APIs.
+2. **Using [`deploy/helm/`](../deploy/helm/) as a reference template** (`neith`, including configurable `app.livenessProbe` and `app.readinessProbe` against `/healthz` on port `8000`):
+   - Chart metadata (`version` and `appVersion` in [`deploy/helm/Chart.yaml`](../deploy/helm/Chart.yaml)) is automatically kept in sync with semantic releases.
+   - When `app.tag` is left empty (`""`), the Deployment defaults to `.Chart.AppVersion`, keeping the container image tag aligned with the chart version.
 
 ```sh
-# Install from GHCR OCI registry
-helm install oci-modified oci://ghcr.io/joeckr/charts/oci-modified
-
-# Or install from the local checkout
-mise run helm-i
-# or: helm install test deploy/helm/
+# Install directly from the local chart with custom values
+helm install neith deploy/helm/ -f my-values.yaml
 ```
 
 ---
 
-## Consuming as a Subchart in `lab-*` Repositories
+## Configuration & Environment Variables
 
-To deploy this workload from a downstream `lab-*` repository while keeping environment-specific values, Ingress hosts, and secrets in the lab repo, declare `oci-modified` as a dependency in your lab chart's `deploy/helm/Chart.yaml`:
+The gateway is configured at runtime via environment variables passed through `app.env` (for non-sensitive settings) or `secret` (for OIDC credentials):
 
-```yaml
-apiVersion: v2
-name: lab-my-service
-description: Lab deployment using the hardened oci-modified chart
-type: application
-version: 0.1.0
-appVersion: "0.5.1"
+| Variable | Default | Description |
+|---|---|---|
+| `OIDC_ENABLED` | *(unset / `"false"` in chart)* | Set to `"true"` to enforce OIDC authentication and Bearer token validation. When unset or not `"true"`, requests bypass OIDC checks. |
+| `OIDC_ISSUER` | *(required when enabled)* | Base OIDC issuer URL (e.g., `https://idp.example.com/realms/main`). `/.well-known/openid-configuration` is appended automatically. |
+| `OIDC_CLIENT_ID` | *(required when enabled)* | OIDC relying party client ID. |
+| `OIDC_CLIENT_SECRET` | *(required when enabled)* | OIDC relying party client secret. |
+| `OIDC_REDIRECT_URI` | *(required when enabled)* | Base application URL (e.g., `https://app.example.com`). `/redirect_uri` and `/logged_out/` are appended automatically. |
+| `OIDC_SSL_VERIFY` | *(required when enabled)* | Set to `"yes"` or `"no"` to control TLS certificate verification against the OIDC discovery/token endpoints. |
+| `OIDC_SESSION_SECRET` | *(required when enabled)* | Secret string used by `lua-resty-session` to encrypt session cookies. |
+| `OIDC_COOKIE_SECURE` | `"false"` | Set to `"true"` to mark session cookies `Secure` (HTTPS-only). |
+| `OIDC_BEARER_VALIDATION_METHOD` | `"jwt"` | Method for validating Bearer tokens: `"jwt"` (local JWKS signature & claims validation via `resty.openidc.bearer_jwt_verify`) or `"introspect"` (outbound OAuth 2.0 introspection call). |
 
-dependencies:
-  - name: oci-modified
-    version: "0.5.1"
-    repository: "oci://ghcr.io/joeckr/charts"
-```
+> **DNS Resolution**: `src/oidc.conf` uses OpenResty's native `resolver local=on valid=30s;`, which reads nameservers directly from `/etc/resolv.conf` without requiring a shell entrypoint or `NGINX_RESOLVER` environment variable.
 
-Run `helm dependency build deploy/helm/` (or `mise run helm-d`), then override values under the `oci-modified:` key in your lab repository's `values.yaml`:
+### Authentication & Routing Behavior
 
-```yaml
-oci-modified:
-  app:
-    env: "lab"
-    replicaCount: 1
-  ingress:
-    enabled: true
-    host: "service.lab.example.com"
-    className: "nginx"
-  pvc:
-    storageSize: 2Gi
-    storageClass: ""
+- **Web App Flow**: Browser requests authenticate via OIDC Authorization Code flow (`resty.openidc.authenticate`) backed by Nginx shared-memory dictionaries (`sessions 10m`, `discovery 1m`, `jwks 1m`, `introspection 10m`).
+- **API Bearer Token Validation**: Requests carrying `Authorization: Bearer <token>` or `Accept: application/json` validate tokens via JWKS (`jwt`) or OAuth 2.0 introspection (`introspect`) and export the header to `$backend_auth_token`.
+- **CORS Preflight Pass-Through**: `OPTIONS` requests immediately return `200 OK` prior to OIDC checks.
+- **RP-Initiated Logout**: Built-in `/logout`, `/logged_out`, and `/logged_out/` routes (`src/logout.conf`).
+- **Health Endpoint**: Unauthenticated `/healthz` endpoint on port `8000` (`src/healthz.conf`) returning `200 ok\n` with `access_log off`.
+
+---
+
+## Secret Wiring (`existingSecret` vs Chart-Managed)
+
+The chart supports injecting sensitive environment variables (such as `OIDC_CLIENT_SECRET` and `OIDC_SESSION_SECRET`) via `envFrom.secretRef`:
+
+- **Externally managed secret (recommended for clusters / External Secrets Operator)**:
+  ```yaml
   secret:
     create: false
-    existingSecret: "my-service-secrets"
-```
+    existingSecret: "neith-oidc"
+  ```
+  When `secret.existingSecret` is set, the chart does not render `templates/secret.yaml` and mounts the named Kubernetes `Secret` directly via `envFrom`.
 
-Alternatively, a `lab-*` repository can reference only the hardened OCI image (`ghcr.io/joeckr/oci-modified:<version>`) directly inside its own Helm chart.
-
----
-
-## Secret Wiring (`secret.create` vs. `secret.existingSecret`)
-
-The chart supports two secret injection patterns via `envFrom` on the Deployment container:
-
-1. **Externally managed secrets (recommended for production / `lab-*` repos)**:
-   Leave `secret.create: false` and point `secret.existingSecret` at a Kubernetes `Secret` created externally (for example, by External Secrets Operator or manual `kubectl create secret`):
-
-   ```yaml
-   secret:
-     create: false
-     existingSecret: "oci-modified-external-secret"
-   ```
-
-2. **Chart-managed secrets (convenient for local testing)**:
-   Set `secret.create: true` with `secret.existingSecret: ""` and provide key-value pairs under `secret.data`. The Deployment automatically annotates pods with a `checksum/secret` hash so updates roll pods automatically:
-
-   ```yaml
-   secret:
-     create: true
-     existingSecret: ""
-     data:
-       EXAMPLE_KEY: "example-value"
-   ```
+- **Chart-managed secret (local / lab prototyping)**:
+  ```yaml
+  secret:
+    create: true
+    existingSecret: ""
+    data:
+      OIDC_ENABLED: "true"
+      OIDC_ISSUER: "https://idp.example.com/realms/main"
+      OIDC_CLIENT_ID: "neith"
+      OIDC_CLIENT_SECRET: "replace-me"
+      OIDC_REDIRECT_URI: "https://app.example.com"
+      OIDC_SSL_VERIFY: "yes"
+      OIDC_SESSION_SECRET: "replace-me"
+      OIDC_COOKIE_SECURE: "true"
+  ```
+  When `secret.create: true` and `existingSecret` is empty, the chart creates `<app.name>-secret` and adds a `checksum/secret` pod annotation so updates trigger a rolling restart.
 
 ---
 
-## Key Configuration Values
+## Key Values Reference
 
-See [`deploy/helm/values.yaml`](../deploy/helm/values.yaml) for the complete list of defaults:
+See [`deploy/helm/values.yaml`](../deploy/helm/values.yaml) for the complete default configuration:
 
 | Value | Default | Description |
 |---|---|---|
-| `app.image` | `ghcr.io/joeckr/oci-modified` | Container image repository |
-| `app.tag` | `""` (defaults to `.Chart.AppVersion`) | Image tag override |
-| `app.port` | `8080` | Unprivileged container listening port |
-| `app.env` | `"dev"` | `ENV` environment variable passed to the container |
-| `app.resources.limits` | `250m` CPU / `256Mi` memory | Container resource limits |
-| `app.securityContext.readOnlyRootFilesystem` | `true` | Enforces read-only root filesystem (writable `emptyDir` mounted at `/tmp` and `/var/cache/nginx`) |
-| `app.podSecurityContext.fsGroup` | `1031` | Ensures mounted volumes (PVC, `emptyDir`) are writable by the non-root user |
-| `pvc.name` | `template-pvc` | PersistentVolumeClaim name mounted at `/tmp/data` |
-| `pvc.storageSize` | `1Gi` | Requested persistent volume size |
-| `pvc.storageClass` | `""` | CSI StorageClass name (empty uses cluster default) |
-| `configMap.name` | `template-config` | ConfigMap name mounted into `/app/<configMap.file>` |
-| `configMap.file` | `template.txt` | File under `deploy/helm/config/` mounted via `subPath` |
-| `service.name` | `template-service` | Kubernetes Service name |
-| `service.type` | `NodePort` | Kubernetes Service type (`ClusterIP`, `NodePort`, etc.) |
-| `service.port` | `8080` | Service port forwarding to `app.port` |
-| `ingress.enabled` | `true` | Toggle `networking.k8s.io/v1` Ingress creation |
-| `ingress.host` | `"test.joeckr.dev"` | Hostname for Ingress routing |
-| `ingress.className` | `"nginx"` | IngressClass name (e.g., `nginx`, `traefik`, `cilium`) |
-| `secret.create` | `false` | Create a chart-managed `Opaque` Secret from `secret.data` |
-| `secret.existingSecret` | `""` | Name of a pre-existing Secret to inject via `envFrom` |
+| `app.name` | `neith` | Deployment name, container name, and `app` label. |
+| `app.image` | `ghcr.io/joeckr/neith` | OCI container image repository. |
+| `app.tag` | `""` | Image tag override (defaults to `.Chart.AppVersion`). |
+| `app.pullPolicy` | `IfNotPresent` | Image pull policy. |
+| `app.replicaCount` | `1` | Number of pod replicas. |
+| `app.port` | `8080` | Unprivileged container gateway listening port. |
+| `app.healthPort` | `8000` | Unprivileged container `/healthz` probe port. |
+| `app.env` | `[{ name: OIDC_ENABLED, value: "false" }]` | Non-sensitive container environment variables. |
+| `app.resources.limits` | `cpu: 1`, `memory: 256Mi` | Container CPU and memory limits. |
+| `app.podSecurityContext` | `runAsNonRoot: true`, `fsGroup: 65532`, `seccompProfile: RuntimeDefault` | Pod-level PSS `restricted` security context (image sets `USER 65532`). |
+| `app.securityContext` | `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`, `capabilities.drop: [ALL]` | Container-level security context (`emptyDir` mount provided for `/tmp`). |
+| `app.podAnnotations` | `{}` | Optional additional pod template annotations. |
+| `app.tolerations` | `control-plane` & `master` `NoSchedule` | Default single-node / lab cluster tolerations. |
+| `service.name` | `neith` | Kubernetes `Service` name. |
+| `service.type` | `NodePort` | Kubernetes `Service` type (`ClusterIP`, `NodePort`, `LoadBalancer`). |
+| `service.port` | `8080` | Exposed `Service` port targeting `app.port`. |
+| `secret.create` | `false` | Create a chart-managed `Opaque` `Secret` from `secret.data`. |
+| `secret.existingSecret` | `""` | Name of an existing `Secret` to mount via `envFrom`. |
+| `secret.data` | `{}` | Key/value pairs written to `stringData` when `secret.create: true`. |
