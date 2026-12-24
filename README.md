@@ -18,14 +18,14 @@ A hardened, rootless **OpenResty OIDC App Gateway** container image (`ghcr.io/jo
 - **Structured Documentation (`docs/`)**:
   - Dedicated guides for Helm chart consumption, hardened security architecture, and 3-tier validation.
 - **Environment & Tooling (`mise` & `hk`)**:
-  - `mise.toml`: Pinned tool versions (`helm`, `trivy`, `hadolint`, `shellcheck`, `betterleaks`, `addlicense`, `actionlint`, `zizmor`, `hk`, `pkl`, `tombi`, `yamllint`) and task aliases.
+  - `mise.toml`: Pinned tool versions (`helm`, `trivy`, `hadolint`, `shellcheck`, `betterleaks`, `addlicense`, `arbitre`, `zizmor`, `hk`, `pkl`, `tombi`, `yamllint`) and task aliases.
   - `hk.pkl`: Git hooks and checks enforcing Conventional Commits, branch protection, secret scanning, Dockerfile/shell/Helm linting, Trivy IaC config scanning, and workflow security audits.
 - **GitHub Actions CI (`.github/workflows/`)**:
   - Reusable workflows powered by [`joeckr/ci-templates`](https://github.com/joeckr/ci-templates) (`v1.26.0`, with `dhi-login: true` for `dhi.io` builds):
-    - `lint.yml`: `actionlint`, `commitlint`, `hadolint`, and `shellcheck`.
+    - `lint.yml`: `arbitre`, `commitlint`, `hadolint`, and `shellcheck`.
     - `security.yml`: `betterleaks`, `sbom`, `trivy-fs`, `trivy-config` (`deploy/`), and `zizmor`.
     - `trivy-image.yml`: Scheduled weekly CVE scan of `ghcr.io/joeckr/neith:latest`.
-    - `release.yml` & `test_release.yml`: Automated Semantic Versioning (including Dependabot bumps), `deploy/helm/Chart.yaml` version syncing, multi-arch OCI image builds/attestations (requiring `DHI_USERNAME` and `DHI_TOKEN` repository secrets for `dhi.io`), Helm chart dry-run validation, and PR dry-run checks.
+    - `release.yml` & `test_release.yml`: Automated Semantic Versioning, `deploy/helm/Chart.yaml` version syncing, multi-arch OCI image builds/attestations (requiring `DHI_USERNAME` and `DHI_TOKEN` repository secrets for `dhi.io`), Helm chart dry-run validation, and PR dry-run checks.
     - `cleanup-ghcr.yml`: Scheduled weekly GHCR untagged package cleanup.
 
 ---
@@ -45,11 +45,10 @@ Extended guides live under [`docs/`](docs/README.md):
 ```text
 .
 ├── .github/
-│   ├── dependabot.yml
 │   ├── FUNDING.yml
 │   └── workflows/
 │       ├── cleanup-ghcr.yml         # Weekly GHCR untagged image cleanup
-│       ├── lint.yml                 # actionlint, commitlint, hadolint, shellcheck
+│       ├── lint.yml                 # arbitre, commitlint, hadolint, shellcheck
 │       ├── release.yml              # Semantic release, multi-arch OCI build, and Helm dry-run
 │       ├── security.yml             # betterleaks, sbom, trivy-fs, trivy-config, zizmor
 │       ├── test_release.yml         # PR dry-run for release, Helm packaging, and OCI build
