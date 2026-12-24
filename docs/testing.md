@@ -148,7 +148,7 @@ mise run helm-u
 ## Linting & Trivy Security Scanning
 
 ```sh
-# Run all repository checks (hadolint, shellcheck, helm-lint, trivy-config, actionlint, zizmor, yamllint, etc.)
+# Run all repository checks (hadolint, shellcheck, helm-lint, trivy-config, arbitre, zizmor, yamllint, etc.)
 mise run hk
 
 # Scan deploy/ for Helm/IaC misconfigurations
